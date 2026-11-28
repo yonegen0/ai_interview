@@ -259,3 +259,57 @@ def test_rejects_replacement_and_drift():
     change(document, guard.CLOSE)["actions"] = ["delete", "create"]
     with pytest.raises(ValueError, match="InviteUnexpectedPlanAction"):
         guard.review(document)
+
+
+def cognito_refresh_plan():
+    document = plan("legacy", "transition")
+    resource = {"address": guard.COGNITO_POOL, "mode": "managed"}
+    before = {"estimated_number_of_users": 1, "name": "unchanged"}
+    after = before | {"estimated_number_of_users": 2}
+    document["resource_drift"] = [
+        {
+            **resource,
+            "change": {
+                "before": before,
+                "after": after,
+                "after_unknown": {},
+                "actions": ["update"],
+            },
+        }
+    ]
+    document["resource_changes"].append(
+        {
+            **resource,
+            "change": {"before": after, "after": after, "after_unknown": {}, "actions": ["no-op"]},
+        }
+    )
+    return document
+
+
+def test_accepts_computed_cognito_estimate_when_pool_is_noop():
+    result = guard.review(cognito_refresh_plan())
+    assert result["stage"] == "A"
+    assert result["read_only_drift"] == 1
+
+
+@pytest.mark.parametrize(
+    "scenario", ["setting", "update", "missing", "unknown", "second-drift", "move"]
+)
+def test_rejects_other_drift_and_cognito_updates(scenario):
+    document = cognito_refresh_plan()
+    drift = document["resource_drift"][0]
+    pool = change(document, guard.COGNITO_POOL)
+    if scenario == "setting":
+        drift["change"]["after"]["name"] = "changed"
+    elif scenario == "update":
+        pool["actions"] = ["update"]
+    elif scenario == "missing":
+        document["resource_changes"].pop()
+    elif scenario == "unknown":
+        pool["after_unknown"]["estimated_number_of_users"] = True
+    elif scenario == "second-drift":
+        document["resource_drift"].append(deepcopy(drift))
+    else:
+        drift["previous_address"] = "another_pool"
+    with pytest.raises(ValueError, match="InvitePlanIncompleteOrDrifted"):
+        guard.review(document)
