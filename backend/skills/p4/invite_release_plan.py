@@ -49,6 +49,10 @@ POLICIES = (
     "aws_iam_role_policy.closure",
     "aws_iam_role_policy.closure_trigger",
 )
+CLOSURE_ROLE_POLICIES = {
+    "aws_iam_role.closure": (POLICIES[1], "close-only", f"{PREFIX}-close-runtime"),
+    "aws_iam_role.closure_trigger": (POLICIES[2], "invoke-close-only", f"{PREFIX}-close-trigger"),
+}
 ARTIFACT_FIELDS = {
     "s3_bucket": "bucket",
     "s3_key": "key",
@@ -90,39 +94,103 @@ def expected_updates(stage: str) -> dict[str, set]:
     return allowed
 
 
-def allowed_refresh_drift(plan: dict) -> bool:
-    drift = plan.get("resource_drift", [])
-    if not drift:
-        return True
-    if len(drift) != 1 or drift[0].get("address") != COGNITO_POOL:
-        return False
+def stationary_resource(item: dict) -> bool:
+    change = item["change"]
+    return (
+        item["mode"] == "managed"
+        and "previous_address" not in item
+        and not item.get("deposed")
+        and not change.get("importing")
+        and change["actions"] == ["no-op"]
+        and change["before"] == change["after"]
+        and not unknown(change["after_unknown"])
+    )
 
-    item = drift[0]
+
+def single_field_refresh(item: dict, planned: dict, field: str) -> bool:
     change = item["change"]
     before, after = change["before"], change["after"]
+    return (
+        item["mode"] == "managed"
+        and "previous_address" not in item
+        and not item.get("deposed")
+        and not change.get("importing")
+        and change["actions"] == ["update"]
+        and not unknown(change["after_unknown"])
+        and field in before
+        and field in after
+        and before != after
+        and before | {field: after[field]} == after
+        and stationary_resource(planned)
+        and planned["change"]["before"] == after
+    )
+
+
+def closure_role_refresh(item: dict, planned: dict, configs: dict) -> bool:
+    address = item["address"]
+    policy_address, policy_name, role_name = CLOSURE_ROLE_POLICIES[address]
+    policy = planned[policy_address]
+    boundary = planned[POLICIES[0]]
     if (
-        item["mode"] != "managed"
-        or "previous_address" in item
-        or item.get("deposed")
-        or change.get("importing")
-        or change["actions"] != ["update"]
-        or unknown(change["after_unknown"])
-        or not all(type(values.get(COGNITO_ESTIMATE)) is int for values in (before, after))
-        or min(before[COGNITO_ESTIMATE], after[COGNITO_ESTIMATE]) < 0
-        or before == after
-        or before | {COGNITO_ESTIMATE: after[COGNITO_ESTIMATE]} != after
+        address not in configs
+        or "inline_policy" in configs[address]["expressions"]
+        or not single_field_refresh(item, planned[address], "inline_policy")
+        or not stationary_resource(policy)
+        or not stationary_resource(boundary)
+    ):
+        return False
+    before, after = item["change"]["before"], item["change"]["after"]
+    inline_before, inline_after = before["inline_policy"], after["inline_policy"]
+    policy_values = policy["change"]["after"]
+    if (
+        len(inline_before) != 1
+        or len(inline_after) != 1
+        or inline_before[0]["name"] != policy_name
+        or inline_after[0]["name"] != policy_name
+        or policy_values["name"] != policy_name
+        or after["name"] != role_name
+        or after["id"] != role_name
+        or policy_values["role"] != role_name
+        or after["permissions_boundary"] != boundary["change"]["after"]["arn"]
     ):
         return False
 
-    # Cognito reports this estimate during refresh. The saved plan must leave the pool untouched.
-    return any(
-        entry["address"] == COGNITO_POOL
-        and entry["mode"] == "managed"
-        and entry["change"]["actions"] == ["no-op"]
-        and entry["change"]["before"] == entry["change"]["after"] == after
-        and not unknown(entry["change"]["after_unknown"])
-        for entry in plan["resource_changes"]
+    # The AWS provider refreshes this duplicate view after Plan A updated the standalone policy.
+    old = json.loads(inline_before[0]["policy"])
+    fresh = json.loads(inline_after[0]["policy"])
+    return (
+        old.keys() == fresh.keys() == {"Version", "Statement"}
+        and old["Version"] == fresh["Version"] == "2012-10-17"
+        and len(old["Statement"]) > len(fresh["Statement"])
+        and all(statement["Effect"] == "Allow" for statement in old["Statement"])
+        and all(statement in old["Statement"] for statement in fresh["Statement"])
+        and fresh == json.loads(policy_values["policy"])
     )
+
+
+def allowed_refresh_drift(plan: dict, stage: str) -> bool:
+    entries = plan.get("resource_drift", [])
+    if not entries:
+        return True
+    drift = {item.get("address"): item for item in entries}
+    if len(drift) != len(entries):
+        return False
+    planned = {item["address"]: item for item in plan["resource_changes"]}
+    if (cognito := drift.pop(COGNITO_POOL, None)) is not None:
+        if COGNITO_POOL not in planned or not single_field_refresh(
+            cognito, planned[COGNITO_POOL], COGNITO_ESTIMATE
+        ):
+            return False
+        change = cognito["change"]
+        estimates = (change["before"][COGNITO_ESTIMATE], change["after"][COGNITO_ESTIMATE])
+        if not all(type(value) is int and value >= 0 for value in estimates):
+            return False
+    if not drift:
+        return True
+    if stage != "B" or drift.keys() != CLOSURE_ROLE_POLICIES.keys():
+        return False
+    configs = {item["address"]: item for item in plan["configuration"]["root_module"]["resources"]}
+    return all(closure_role_refresh(item, planned, configs) for item in drift.values())
 
 
 def review(plan: dict) -> dict:
@@ -131,7 +199,6 @@ def review(plan: dict) -> dict:
         and plan["terraform_version"] == "1.14.9"
         and plan["complete"] is True
         and plan["errored"] is False
-        and allowed_refresh_drift(plan)
         and not plan.get("deferred_changes")
         and not plan.get("action_invocations")
         and not plan.get("deferred_action_invocations"),
@@ -155,6 +222,7 @@ def review(plan: dict) -> dict:
     require(
         stage is not None and new_mode == inputs.get("release_mode"), "InviteModeTransitionRejected"
     )
+    require(allowed_refresh_drift(plan, stage), "InvitePlanIncompleteOrDrifted")
     old_expiry = 0 if old_mode == "production" else EXPIRY
     expiry = 0 if new_mode == "production" else EXPIRY
     require(

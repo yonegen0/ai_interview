@@ -84,7 +84,7 @@ Plan A の安全確認では、最後に呼び出し可能だった時点から 
 1. 承認された Terraform init／Plan の範囲で、承認済み現行入力をコピーする。API、Worker、Streams、Recovery、Frontend、Coaching follow-up、Coaching overall rubric の7フラグは現在値を明示する。隔離・保全、有料枠、認証、監視、予算の設定も現状に合わせる。
 2. `terraform plan -input=false -var-file=<private入力> -out=<private saved Plan>` を実行する。State lock を維持し、対象限定 Plan や refresh 無効の Plan は運用に使わない。
 3. `terraform show <private saved Plan>` を非公開で審査し、Plan の SHA-256 を計算する。初期化した invite ディレクトリで `python <checkout>/backend/skills/p4/invite_release_plan.py <private saved Plan> --sha256 <SHA-256>` を実行する。ガードは saved Plan の構造、現行設定、遷移、変更属性を検査し、段階と件数だけを出力する。CloudFront LIVE、実効 IAM、実行中・保留中イベントは別途 AWS から確認する。
-4. 意図しない差分、作成・削除・再作成、許可範囲外のドリフトや未確定値があれば停止する。読み取り時に Cognito が返す `estimated_number_of_users` だけの変動は、既存ユーザープールが `no-op` の場合に限り許容する。審査済みの同一ファイルと SHA-256 に対するユーザーの Apply 承認を各段階で取得する。入力・Artifact・State・コードが変わった場合は再 Plan・再承認とする。
+4. 意図しない差分、作成・削除・再作成、許可範囲外のドリフトや未確定値があれば停止する。読み取り時に Cognito が返す `estimated_number_of_users` だけの変動は、既存ユーザープールが `no-op` の場合に限り許容する。Plan B では、閉鎖用2ロールの `inline_policy` だけに Plan A の権限縮小が反映され、更新後の内容がそれぞれの独立管理ポリシーと一致する読み取り差分も許容する。2ロール・各インラインポリシー・権限境界が全て `no-op` で、実 AWS の停止・IAM 確認の記録がそろっていることを確認する。審査済みの同一ファイルと SHA-256 に対するユーザーの Apply 承認を各段階で取得する。入力・Artifact・State・コードが変わった場合は再 Plan・再承認とする。
 5. 適用直前に同じハッシュでガードを再実行し、その saved Plan を一度だけ適用する。Apply 後は State と AWS 設定を照合する。B の成功後に承認済み private 配備入力へ `release_mode = "production"` を保存する。以後の配備は無期限対応済みソースとこのガードを使う。
 
 ### 受入・復旧・低コスト運用
