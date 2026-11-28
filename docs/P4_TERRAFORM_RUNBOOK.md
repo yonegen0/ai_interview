@@ -63,6 +63,38 @@ dev plan 成功・AWS 配備再開・P4 完了を意味しない。
 次の「Terraform CLIでの設定ファイル指定」節を除き、PowerShellコマンドはリポジトリの`backend`ディレクトリから実行する。
 パスやhashは実行者が確認した値に置き換える。実行ごとに終了コード0と期待するstatusを確認する。
 
+## invite-g1 の無期限運用（Ver.1.0）
+
+`terraform/environments/invite` を使う独立した手動配備。東京の既存 `invite/g1/terraform.tfstate`、default workspace、Terraform 1.14.9 と既存 Provider lock を使用する。
+PR #43 の CLI・Provider 移行 HOLD と既存 dev 向け実行器のガードを維持する。main 更新に連動する invite Apply はない。
+Account、短期 Role、現行 State の lineage・serial・S3 VersionId、固定 main SHA、承認済み Backend ZIP の SHA-256・S3 VersionId、入力ハッシュを private 記録で照合する。
+
+| 工程 | 配備入力 | 実施条件と適用後の確認 |
+| --- | --- | --- |
+| Plan A | `release_mode = "transition"` | 旧期限より前に開始し、未処理の閉鎖呼び出し、進行中の別配備、入口停止が判明した場合は HOLD。閉鎖 Scheduler を DISABLED、閉鎖 Lambda の予約済み同時実行数を0にし、閉鎖用 IAM を縮小する。CloudFront LIVE と業務5 Alias は旧期限を維持する。共有 ZIP の変更で業務4関数と5 Alias が更新され得る。 |
+| 停止確認 | State と AWS の独立読戻し | Scheduler、Lambda の停止と閉鎖 IAM の失効、既存 stream-failure の両送信経路、ログと5アラーム、Recovery、Worker・Streams、API・CloudFront を照合する。IAM はポリシーの読戻しと利用可能なシミュレーターで検証する。 |
+| Plan B | `release_mode = "production"` | 停止確認を private 記録に残してから、最新 State と Plan A と同じ承認済み ZIP で新規 Plan を作る。CloudFront LIVE および API/ADMIN/Worker の `live`、Dispatcher の `streams` と `recovery` が実際に参照する発行済み Version の期限0を読戻す。CloudFront の関連付け、Enabled、Deployed を確認する。 |
+
+Plan A の安全確認では、最後に呼び出し可能だった時点から Scheduler の最大保持60秒、Lambda の非同期イベント最大保持3,600秒と実行上限900秒、IAM の反映状況を確認する。実行中の処理は同時実行数0で中断されない。
+旧期限まで余裕があり、スケジュール、他の呼び出し経路と保留イベントを照合して懸念を解消できれば固定待機は不要。懸念が残る場合は76分を参考に最後の呼び出し可能時点から見積もり、安全を確認できるまで Plan B は HOLD。
+失敗キューの保持期間は実設定を確認し、必要な証跡は期限内に private 保全する。
+
+### saved Plan の審査と承認
+
+1. 承認された Terraform init／Plan の範囲で、承認済み現行入力をコピーする。API、Worker、Streams、Recovery、Frontend、Coaching follow-up、Coaching overall rubric の7フラグは現在値を明示する。隔離・保全、有料枠、認証、監視、予算の設定も現状に合わせる。
+2. `terraform plan -input=false -var-file=<private入力> -out=<private saved Plan>` を実行する。State lock を維持し、対象限定 Plan や refresh 無効の Plan は運用に使わない。
+3. `terraform show <private saved Plan>` を非公開で審査し、Plan の SHA-256 を計算する。初期化した invite ディレクトリで `python <checkout>/backend/skills/p4/invite_release_plan.py <private saved Plan> --sha256 <SHA-256>` を実行する。ガードは saved Plan の構造、現行設定、遷移、変更属性を検査し、段階と件数だけを出力する。CloudFront LIVE、実効 IAM、実行中・保留中イベントは別途 AWS から確認する。
+4. 意図しない差分、作成・削除・再作成、ドリフト、許可範囲外の未確定値があれば停止する。審査済みの同一ファイルと SHA-256 に対するユーザーの Apply 承認を各段階で取得する。入力・Artifact・State・コードが変わった場合は再 Plan・再承認とする。
+5. 適用直前に同じハッシュでガードを再実行し、その saved Plan を一度だけ適用する。Apply 後は State と AWS 設定を照合する。B の成功後に承認済み private 配備入力へ `release_mode = "production"` を保存する。以後の配備は無期限対応済みソースとこのガードを使う。
+
+### 受入・復旧・低コスト運用
+
+- 既存テスト用アカウントで OTP、セッション復元、認可、データ分離、15問、管理機能、チュートリアルを確認する。利用者へのデータ取り扱い案内を確認する。有料 AI は別承認の回数・費用枠内で実施する。
+- Frontend の不具合は承認済みの直前正常 Artifact へ切り戻す。Backend の不具合は承認済み旧 ZIP と期限0の構成から新 Version を発行し、Alias を読戻す。期限解除後に閉鎖機能を再開しない。
+- 部分失敗・重大障害時は State と実体を独立確認し、到達した段階を完成させる復旧用の新規 Plan と別承認を用意する。障害時の計画停止は既存の入口制御を使用し、監視アラームとデータを保全する。
+- 障害通知時は原因、滞留、失敗キューを確認する。配備時は期限0、閉鎖無効、監視維持を確認する。月1回は AWS・Claude の費用と利用量、利用者一覧を確認し、必要に応じてセキュリティ更新や復旧を検討する。
+- 2026-12-01 00:00 JST 経過後に既存 URL、OTP、認証済み API、自動閉鎖の不発と STAR の JST 月境界を確認する。同日09:00 JST 経過後は通常評価の UTC 月境界と Worker・Streams・Recovery、アラーム、失敗キュー、滞留、費用を確認する。
+
 ## Terraform CLIでの設定ファイル指定
 
 2026-09-23の復旧後は、運用Stateはcanonical recovery runのB/serial 34である。

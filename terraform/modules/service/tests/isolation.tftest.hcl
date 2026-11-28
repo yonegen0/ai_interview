@@ -102,11 +102,11 @@ run "minimal_monitoring_and_closure_isolation" {
   # Queue policy JSON contains provider-computed ARNs; assert it after mock-only apply.
   command = apply
   variables {
-    monitoring_profile        = "minimal"
-    automatic_closure_enabled = true
-    api_enabled               = true
-    log_usage                 = "customer"
-    release_expires_at_epoch  = 1796050800
+    monitoring_profile                = "minimal"
+    preserve_closure_failure_delivery = true
+    api_enabled                       = true
+    log_usage                         = "customer"
+    release_expires_at_epoch          = 1796050800
   }
   assert {
     condition = (
@@ -137,4 +137,32 @@ run "test_and_invite_cannot_share_generation" {
   command = plan
   variables { run_id = "synthetic" }
   expect_failures = [var.deployment_generation]
+}
+
+run "production_monitoring_survives_all_entry_points_off" {
+  command = plan
+  variables {
+    log_usage                   = "customer"
+    monitoring_profile          = "minimal"
+    preserve_minimal_monitoring = true
+    release_expires_at_epoch    = 0
+  }
+  assert {
+    condition = (
+      length(aws_cloudwatch_metric_alarm.lambda) == 1 &&
+      length(aws_cloudwatch_metric_alarm.minimal) == 2 &&
+      length(aws_cloudwatch_metric_alarm.minimal_dlq) == 1 &&
+      length(aws_cloudwatch_metric_alarm.api_5xx) == 1 &&
+      aws_cloudwatch_metric_alarm.minimal["CriticalFailure"].actions_enabled &&
+      !aws_cloudwatch_metric_alarm.minimal["RecoveryHeartbeat"].actions_enabled &&
+      aws_cloudwatch_metric_alarm.minimal["RecoveryHeartbeat"].alarm_actions == toset([aws_sns_topic.alarms.arn])
+    )
+    error_message = "Keep the five alarms and mute only RecoveryHeartbeat when Recovery intentionally stops."
+  }
+  assert {
+    condition = alltrue([
+      for fn in aws_lambda_function.main : fn.environment[0].variables.INTERVIEW_RELEASE_EXPIRES_AT == "0"
+    ])
+    error_message = "Every published business function uses the production deadline."
+  }
 }

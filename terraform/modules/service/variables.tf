@@ -122,6 +122,15 @@ variable "monitoring_profile" {
     error_message = "Minimal monitoring requires an isolated invite generation."
   }
 }
+variable "preserve_minimal_monitoring" {
+  description = "Keep the invite alarms when business entry points are intentionally disabled."
+  type        = bool
+  default     = false
+  validation {
+    condition     = !var.preserve_minimal_monitoring || var.monitoring_profile == "minimal"
+    error_message = "Independent alarm retention is only supported for the invite minimal profile."
+  }
+}
 variable "release_expires_at_epoch" {
   description = "Server-owned access deadline; zero preserves existing environments."
   type        = number
