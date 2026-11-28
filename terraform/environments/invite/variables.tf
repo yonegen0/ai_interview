@@ -39,35 +39,43 @@ variable "monthly_budget_usd" {
     error_message = "Invite MVP notification threshold must be positive and at most USD10."
   }
 }
+# Explicit inputs keep missing deployment settings from disabling live paths.
+variable "release_mode" {
+  description = "Release lifecycle mode for invite-g1."
+  type        = string
+  nullable    = false
+  validation {
+    condition     = contains(["limited", "transition", "production"], var.release_mode)
+    error_message = "Invalid release mode."
+  }
+}
 variable "api_enabled" {
-  type    = bool
-  default = false
+  type     = bool
+  nullable = false
 }
 variable "coaching_followup_review_enabled" {
   description = "Enable follow-up scoring only after the compatible Worker has been deployed and verified."
   type        = bool
-  default     = false
   nullable    = false
 }
 variable "coaching_overall_rubric_v2_enabled" {
   description = "Enable the new overall rubric for new Attempts only after verifying the compatible Worker."
   type        = bool
-  default     = false
   nullable    = false
 }
 variable "worker_enabled" {
-  type    = bool
-  default = false
+  type     = bool
+  nullable = false
 }
 variable "streams_enabled" {
-  type    = bool
-  default = false
+  type     = bool
+  nullable = false
 }
 variable "scheduler_enabled" {
-  type    = bool
-  default = false
+  type     = bool
+  nullable = false
 }
 variable "frontend_enabled" {
-  type    = bool
-  default = false
+  type     = bool
+  nullable = false
 }

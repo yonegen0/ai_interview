@@ -12,7 +12,7 @@ resource "aws_sns_topic_policy" "alarms" {
   policy = jsonencode({ Version = "2012-10-17", Statement = [{ Effect = "Allow", Principal = { Service = "cloudwatch.amazonaws.com" }, Action = "sns:Publish", Resource = aws_sns_topic.alarms.arn, Condition = { StringEquals = { "aws:SourceAccount" = var.account_id }, ArnLike = { "aws:SourceArn" = "arn:aws:cloudwatch:${var.region}:${var.account_id}:alarm:${local.prefix}-*" } } }] })
 }
 locals {
-  monitoring_enabled  = local.environment == "test" ? var.test_monitoring_enabled : anytrue([var.api_enabled, var.worker_enabled, var.streams_enabled, var.scheduler_enabled])
+  monitoring_enabled  = local.environment == "test" ? var.test_monitoring_enabled : anytrue([var.preserve_minimal_monitoring, var.api_enabled, var.worker_enabled, var.streams_enabled, var.scheduler_enabled])
   dev_emf_alarm_names = toset(["api-IntegrityError", "worker-IntegrityError", "dispatcher-IntegrityError", "admin-IntegrityError", "OutcomeUnknown", "RecoveryHeartbeat", "RecoverySweepLag"])
   emf_alarms = merge(
     { for n in ["PendingAge", "QueuedAge"] : n => { metric = n, component = "dispatcher", threshold = 120, comparison = "GreaterThanThreshold", periods = 1, period = 60, stat = "Maximum", missing = "notBreaching" } },

@@ -3,6 +3,14 @@ import { test, expect, type Page } from "@playwright/test";
 
 const widths = [375, 768, 899, 900, 1280];
 const directory = "playwright/.cache/frontend-design-fixes";
+
+test("invite login explains how interview data is used", async ({ page }) => {
+  await page.goto("/login/");
+  await expect(page.getByText(/招待制です。登録済みのメールアドレス/)).toBeVisible();
+  await page.getByText("面接データの取り扱い", { exact: true }).click();
+  await expect(page.getByText(/Anthropic APIに送信します/)).toBeVisible();
+  await expect(page.getByRole("link", { name: "Anthropic APIのデータ保存条件" })).toBeVisible();
+});
 async function screenshot(page: Page, name: string, width: number) {
   const main = page.locator("main");
   const offenders = await main.evaluate((element) => {

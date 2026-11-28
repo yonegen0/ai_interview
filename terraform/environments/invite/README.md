@@ -1,5 +1,7 @@
 # 招待MVP: 独立したg1環境
 
+既存 `invite-g1` を無期限運用へ移行する場合は [招待制 Ver.1.0 の配備手順](../../../docs/P4_TERRAFORM_RUNBOOK.md#invite-g1-の無期限運用ver10) を使う。以下は初回構築時の手順。
+
 採用候補はClaude Haiku 5.5直接API。既存devの更新より、新環境を選ぶ。
 devの停止・writer・過去ledgerが未確定で、同じtableの空counterを安全な会計開始と扱えないため。
 既存service/frontend moduleを再利用し、過去履歴の完全復元を待たずに配備準備を進める。
@@ -21,7 +23,7 @@ devの停止・writer・過去ledgerが未確定で、同じtableの空counter�
   Cognitoは招待専用、USER/ADMIN/JWTは既存契約を保持。
 - customerログ14日、table削除保護/PITR。入口有効時は既存customer用21 alarmを世代別EMFで監視。
   AWS通知予算は最大$10/月。通知は強制課金停止ではなく、Anthropic料金も含まない。
-- 全入口、保全準備、quarantineはdefault false。初回closed planは旧資源を変更しない。
+- 初回構築では `release_mode = "limited"`、業務入口5個と Coaching フラグ2個は false を明示する。保全準備と quarantine は初回 closed plan では false を維持する。
 
 ## 承認・実行順
 

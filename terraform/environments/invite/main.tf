@@ -12,14 +12,16 @@ provider "aws" {
   max_retries         = 0
 }
 locals {
-  generation        = "g1"
-  prefix            = "ai-interview-invite-${local.generation}"
-  region            = "ap-northeast-1"
-  release_end       = timeadd("1970-01-01T00:00:00Z", "${local.release_end_epoch}s")
-  release_end_epoch = 1796050800
-  table_arn         = "arn:aws:dynamodb:${local.region}:${var.account_id}:table/${local.prefix}-main"
-  queue_arns        = [for name in ["main", "worker-dlq", "stream-failure"] : "arn:aws:sqs:${local.region}:${var.account_id}:${local.prefix}-${name}"]
-  worker_role       = "arn:aws:iam::${var.account_id}:role/${local.prefix}-worker-runtime"
+  generation                = "g1"
+  prefix                    = "ai-interview-invite-${local.generation}"
+  region                    = "ap-northeast-1"
+  limited_release_end_epoch = 1796050800
+  release_end_epoch         = var.release_mode == "production" ? 0 : local.limited_release_end_epoch
+  closure_actions_enabled   = var.release_mode == "limited"
+  preserve_monitoring       = var.release_mode != "limited"
+  table_arn                 = "arn:aws:dynamodb:${local.region}:${var.account_id}:table/${local.prefix}-main"
+  queue_arns                = [for name in ["main", "worker-dlq", "stream-failure"] : "arn:aws:sqs:${local.region}:${var.account_id}:${local.prefix}-${name}"]
+  worker_role               = "arn:aws:iam::${var.account_id}:role/${local.prefix}-worker-runtime"
 }
 
 resource "aws_secretsmanager_secret" "claude" {
@@ -70,7 +72,8 @@ module "service" {
   monthly_budget_usd                 = var.monthly_budget_usd
   log_usage                          = "customer"
   monitoring_profile                 = "minimal"
-  automatic_closure_enabled          = true
+  preserve_closure_failure_delivery  = true
+  preserve_minimal_monitoring        = local.preserve_monitoring
   release_expires_at_epoch           = local.release_end_epoch
   star_monthly_user_limit            = 100
   star_monthly_global_limit          = 2000
@@ -104,7 +107,12 @@ module "frontend" {
   release_expires_at_epoch = local.release_end_epoch
   depends_on               = [aws_iam_role_policy.legacy_quarantine]
 }
-output "manifest" { value = module.service.manifest }
+output "manifest" {
+  value = merge(module.service.manifest, {
+    release_mode             = var.release_mode
+    release_expires_at_epoch = local.release_end_epoch
+  })
+}
 output "frontend" {
   value = { bucket_name = module.frontend.bucket_name, distribution_id = module.frontend.distribution_id, origin = module.frontend.origin, enabled = var.frontend_enabled }
 }

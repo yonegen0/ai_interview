@@ -59,6 +59,10 @@ def test_access_closes_at_exact_boundary_without_scheduler():
     assert not expired({}, clock=lambda: 100)
 
 
+def test_production_has_no_deadline_after_old_cutoff():
+    assert not expired({"INTERVIEW_RELEASE_EXPIRES_AT": "0"}, clock=lambda: 1796050801)
+
+
 def test_expanded_emergency_limits_remain_finite_and_keep_legacy_defaults():
     settings = AnthropicSettings(monthly_user_limit=100, monthly_global_limit=2000)
     assert (settings.monthly_user_limit, settings.monthly_global_limit) == (100, 2000)

@@ -10,12 +10,13 @@ variable "isolation_operator_arn" {
     error_message = "Invite isolation requires a same-account operator role, never a legacy runtime."
   }
 }
-variable "automatic_closure_enabled" {
-  type    = bool
-  default = false
+variable "preserve_closure_failure_delivery" {
+  description = "Permit the dedicated closure roles to deliver records to the existing stream-failure queue."
+  type        = bool
+  default     = false
   validation {
-    condition     = !var.automatic_closure_enabled || var.deployment_generation != ""
-    error_message = "Automatic closure is restricted to an isolated invite generation."
+    condition     = !var.preserve_closure_failure_delivery || var.deployment_generation != ""
+    error_message = "Closure failure delivery is restricted to an isolated invite generation."
   }
 }
 locals {
@@ -48,6 +49,6 @@ resource "aws_sqs_queue_policy" "isolation" {
   policy = jsonencode({ Version = "2012-10-17", Statement = [{
     Sid = "RejectOtherGenerations", Effect = "Deny", Principal = "*", Action = "sqs:*", Resource = each.value.arn,
     # AWS service delivery/redrive remains governed by identity/source/redrive policies.
-    Condition = { ArnNotEquals = { "aws:PrincipalArn" = concat(local.isolation_trusted_roles, each.key == "stream_failure" && var.automatic_closure_enabled ? [for role in ["close-runtime", "close-trigger"] : "arn:aws:iam::${var.account_id}:role/${local.prefix}-${role}"] : []) }, Bool = { "aws:PrincipalIsAWSService" = "false" } }
+    Condition = { ArnNotEquals = { "aws:PrincipalArn" = concat(local.isolation_trusted_roles, each.key == "stream_failure" && var.preserve_closure_failure_delivery ? [for role in ["close-runtime", "close-trigger"] : "arn:aws:iam::${var.account_id}:role/${local.prefix}-${role}"] : []) }, Bool = { "aws:PrincipalIsAWSService" = "false" } }
   }] })
 }

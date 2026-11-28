@@ -1,18 +1,23 @@
 """Closure cannot act early, reopen an entry, or claim an unverified close."""
 
+import json
 from copy import deepcopy
 
 import pytest
 
-from interview_backend.release_closure import close
+from interview_backend import release_closure
+from interview_backend.release_closure import close, handler
 
 TARGET = {
+    "release_mode": "limited",
+    "closure_enabled": True,
     "expires_at": 100,
     "api_id": "api",
     "mappings": ["worker", "stream"],
     "schedule_group": "invite",
     "distribution_id": "dist",
     "alarms": ["one", "two"],
+    "topic": "topic",
 }
 
 
@@ -114,3 +119,53 @@ def test_failed_readback_keeps_alarms_and_never_claims_closed():
     with pytest.raises(RuntimeError, match="ClosureReadbackFailed"):
         close(TARGET, cloud.clients(), clock=lambda: 100)
     assert not cloud.deleted
+
+
+@pytest.mark.parametrize(("mode", "deadline"), [("transition", 100), ("production", 0)])
+def test_disabled_ignores_invocation_target_without_clients(monkeypatch, mode, deadline):
+    disabled = TARGET | {"release_mode": mode, "closure_enabled": False, "expires_at": deadline}
+    monkeypatch.setenv("INTERVIEW_CLOSURE_TARGET", json.dumps(disabled))
+    monkeypatch.setattr(release_closure.boto3, "client", lambda *a, **k: pytest.fail("AWS client"))
+    assert handler(TARGET, None) == {"status": "SKIPPED_DISABLED"}
+    assert close(disabled, {}, clock=lambda: 200) == {"status": "SKIPPED_DISABLED"}
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"release_mode": None},
+        {"release_mode": "staging"},
+        {"release_mode": "transition"},
+        {"release_mode": "production"},
+        {"closure_enabled": False},
+        {"closure_enabled": "true"},
+        {"closure_enabled": None},
+        {"expires_at": 0},
+        {"expires_at": -1},
+        {"expires_at": False},
+        {"expires_at": "100"},
+        {"expires_at": 100.0},
+        {"mappings": []},
+        {"alarms": [None]},
+        {"topic": ""},
+    ],
+)
+def test_invalid_configuration_cannot_close_or_create_clients(monkeypatch, change):
+    invalid = TARGET | change
+    monkeypatch.setenv("INTERVIEW_CLOSURE_TARGET", json.dumps(invalid))
+    monkeypatch.setattr(release_closure.boto3, "client", lambda *a, **k: pytest.fail("AWS client"))
+    with pytest.raises(ValueError, match="InvalidClosureConfiguration"):
+        handler(TARGET, None)
+    with pytest.raises(ValueError, match="InvalidClosureConfiguration"):
+        close(invalid, {}, clock=lambda: 200)
+
+
+@pytest.mark.parametrize("value", [None, "{", "[]", json.dumps({"expires_at": 100})])
+def test_missing_or_invalid_environment_cannot_be_overridden(monkeypatch, value):
+    if value is None:
+        monkeypatch.delenv("INTERVIEW_CLOSURE_TARGET", raising=False)
+    else:
+        monkeypatch.setenv("INTERVIEW_CLOSURE_TARGET", value)
+    monkeypatch.setattr(release_closure.boto3, "client", lambda *a, **k: pytest.fail("AWS client"))
+    with pytest.raises(ValueError, match="InvalidClosureConfiguration"):
+        handler(TARGET, None)

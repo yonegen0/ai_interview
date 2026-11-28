@@ -11,18 +11,26 @@ mock_provider "aws" {
   }
 }
 variables {
-  account_id             = "123456789012"
-  deployment_role_arn    = "arn:aws:iam::123456789012:role/approved-deployer"
-  anthropic_workspace_id = "wrkspc_InviteSynthetic"
-  artifact_bucket        = "synthetic-artifacts"
-  artifact_key           = "lambda/invite/app.zip"
-  artifact_version       = "synthetic-version"
-  artifact_sha256_base64 = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
-  ses_email              = "sender@example.invalid"
-  ses_identity_arn       = "arn:aws:ses:ap-northeast-1:123456789012:identity/sender@example.invalid"
-  alarm_email            = "alarm@example.invalid"
-  cors_origins           = ["https://invite.example.invalid"]
-  monthly_budget_usd     = 10
+  account_id                         = "123456789012"
+  deployment_role_arn                = "arn:aws:iam::123456789012:role/approved-deployer"
+  anthropic_workspace_id             = "wrkspc_InviteSynthetic"
+  artifact_bucket                    = "synthetic-artifacts"
+  artifact_key                       = "lambda/invite/app.zip"
+  artifact_version                   = "synthetic-version"
+  artifact_sha256_base64             = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+  ses_email                          = "sender@example.invalid"
+  ses_identity_arn                   = "arn:aws:ses:ap-northeast-1:123456789012:identity/sender@example.invalid"
+  alarm_email                        = "alarm@example.invalid"
+  cors_origins                       = ["https://invite.example.invalid"]
+  monthly_budget_usd                 = 10
+  release_mode                       = "limited"
+  api_enabled                        = false
+  worker_enabled                     = false
+  streams_enabled                    = false
+  scheduler_enabled                  = false
+  frontend_enabled                   = false
+  coaching_followup_review_enabled   = false
+  coaching_overall_rubric_v2_enabled = false
 }
 run "closed_generation" {
   command = plan
@@ -183,4 +191,10 @@ run "admin_cognito_boundary_scope" {
     ]) == 1
     error_message = "Only the ADMIN runtime and this existing pool may receive Cognito permissions."
   }
+}
+
+run "invalid_release_mode" {
+  command = plan
+  variables { release_mode = "prod" }
+  expect_failures = [var.release_mode]
 }

@@ -7,12 +7,42 @@ deadline while asynchronous AWS configuration changes propagate.
 import json
 import os
 from time import monotonic, sleep, time
+from typing import Any
 
 import boto3
 from botocore.config import Config
 
 
+def _closure_enabled(target: Any) -> bool:
+    if not isinstance(target, dict):
+        raise ValueError("InvalidClosureConfiguration")
+    mode, enabled, expires = (
+        target.get("release_mode"),
+        target.get("closure_enabled"),
+        target.get("expires_at"),
+    )
+    if type(expires) is int and enabled is False:
+        if (mode == "production" and expires == 0) or (mode == "transition" and expires > 0):
+            return False
+    if mode != "limited" or enabled is not True or type(expires) is not int or expires <= 0:
+        raise ValueError("InvalidClosureConfiguration")
+    for key in ("api_id", "schedule_group", "distribution_id", "topic"):
+        if not isinstance(target.get(key), str) or not target[key].strip():
+            raise ValueError("InvalidClosureConfiguration")
+    for key in ("mappings", "alarms"):
+        values = target.get(key)
+        if (
+            not isinstance(values, list)
+            or not values
+            or any(not isinstance(value, str) or not value.strip() for value in values)
+        ):
+            raise ValueError("InvalidClosureConfiguration")
+    return True
+
+
 def close(target, clients, *, clock=time, timer=monotonic, pause=sleep):
+    if not _closure_enabled(target):
+        return {"status": "SKIPPED_DISABLED"}
     if clock() < target["expires_at"]:
         raise ValueError("ClosureBeforeDeadline")
     api, lambdas, scheduler, cf = (
@@ -84,7 +114,14 @@ def close(target, clients, *, clock=time, timer=monotonic, pause=sleep):
 
 
 def handler(event, context):
-    target = json.loads(os.environ["INTERVIEW_CLOSURE_TARGET"])
+    # Invocation payloads cannot select or re-enable a closure target.
+    try:
+        target = json.loads(os.environ["INTERVIEW_CLOSURE_TARGET"])
+        enabled = _closure_enabled(target)
+    except KeyError, ValueError:
+        raise ValueError("InvalidClosureConfiguration") from None
+    if not enabled:
+        return {"status": "SKIPPED_DISABLED"}
     config = Config(retries={"total_max_attempts": 1}, connect_timeout=5, read_timeout=15)
     counter = [0]
 
