@@ -42,6 +42,8 @@ ALARMS = {
 CLOSE = "aws_lambda_function.closure"
 SCHEDULE = "aws_scheduler_schedule.closure"
 EDGE = "module.frontend.aws_cloudfront_function.routes"
+COGNITO_POOL = "module.service.aws_cognito_user_pool.main"
+COGNITO_ESTIMATE = "estimated_number_of_users"
 POLICIES = (
     "aws_iam_policy.closure_boundary",
     "aws_iam_role_policy.closure",
@@ -88,13 +90,48 @@ def expected_updates(stage: str) -> dict[str, set]:
     return allowed
 
 
+def allowed_refresh_drift(plan: dict) -> bool:
+    drift = plan.get("resource_drift", [])
+    if not drift:
+        return True
+    if len(drift) != 1 or drift[0].get("address") != COGNITO_POOL:
+        return False
+
+    item = drift[0]
+    change = item["change"]
+    before, after = change["before"], change["after"]
+    if (
+        item["mode"] != "managed"
+        or "previous_address" in item
+        or item.get("deposed")
+        or change.get("importing")
+        or change["actions"] != ["update"]
+        or unknown(change["after_unknown"])
+        or not all(type(values.get(COGNITO_ESTIMATE)) is int for values in (before, after))
+        or min(before[COGNITO_ESTIMATE], after[COGNITO_ESTIMATE]) < 0
+        or before == after
+        or before | {COGNITO_ESTIMATE: after[COGNITO_ESTIMATE]} != after
+    ):
+        return False
+
+    # Cognito reports this estimate during refresh. The saved plan must leave the pool untouched.
+    return any(
+        entry["address"] == COGNITO_POOL
+        and entry["mode"] == "managed"
+        and entry["change"]["actions"] == ["no-op"]
+        and entry["change"]["before"] == entry["change"]["after"] == after
+        and not unknown(entry["change"]["after_unknown"])
+        for entry in plan["resource_changes"]
+    )
+
+
 def review(plan: dict) -> dict:
     require(
         plan["format_version"].split(".")[0] == "1"
         and plan["terraform_version"] == "1.14.9"
         and plan["complete"] is True
         and plan["errored"] is False
-        and not plan.get("resource_drift")
+        and allowed_refresh_drift(plan)
         and not plan.get("deferred_changes")
         and not plan.get("action_invocations")
         and not plan.get("deferred_action_invocations"),
@@ -203,6 +240,7 @@ def review(plan: dict) -> dict:
         "release_mode": new_mode,
         "release_expires_at_epoch": expiry,
         "updates": updates,
+        "read_only_drift": len(plan.get("resource_drift", [])),
         "creates": 0,
         "deletes": 0,
         "replacements": 0,
