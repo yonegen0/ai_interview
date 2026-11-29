@@ -313,3 +313,126 @@ def test_rejects_other_drift_and_cognito_updates(scenario):
         drift["previous_address"] = "another_pool"
     with pytest.raises(ValueError, match="InvitePlanIncompleteOrDrifted"):
         guard.review(document)
+
+
+def iam_refresh_plan(old="transition", new="production"):
+    document = plan(old, new)
+    boundary = f"arn:aws:iam::{ACCOUNT}:policy/{PREFIX}-closure-boundary"
+    boundary_change = change(document, guard.POLICIES[0])
+    for side in ("before", "after"):
+        boundary_change[side]["arn"] = boundary
+    document["configuration"] = {"root_module": {"resources": []}}
+    document["resource_drift"] = []
+    for address, (policy, name, role_name) in guard.CLOSURE_ROLE_POLICIES.items():
+        standalone = change(document, policy)
+        stationary = {"Version": "2012-10-17", **json.loads(standalone["after"]["policy"])}
+        for side in ("before", "after"):
+            standalone[side].update(name=name, role=role_name, policy=json.dumps(stationary))
+        standalone["actions"] = ["no-op"]
+        cached = deepcopy(stationary)
+        cached["Statement"].append(
+            {
+                "Effect": "Allow",
+                "Action": ["lambda:InvokeFunction"],
+                "Resource": [f"arn:aws:lambda:{REGION}:{ACCOUNT}:function:{PREFIX}-close"],
+            }
+        )
+        refreshed = {
+            "id": role_name,
+            "name": role_name,
+            "permissions_boundary": boundary,
+            "inline_policy": [{"name": name, "policy": json.dumps(stationary)}],
+        }
+        stale = refreshed | {"inline_policy": [{"name": name, "policy": json.dumps(cached)}]}
+        identity = {"address": address, "mode": "managed"}
+        document["configuration"]["root_module"]["resources"].append(identity | {"expressions": {}})
+        document["resource_drift"].append(
+            identity
+            | {
+                "change": {
+                    "actions": ["update"],
+                    "before": stale,
+                    "after": deepcopy(refreshed),
+                    "after_unknown": {},
+                }
+            }
+        )
+        document["resource_changes"].append(
+            identity
+            | {
+                "change": {
+                    "actions": ["no-op"],
+                    "before": deepcopy(refreshed),
+                    "after": deepcopy(refreshed),
+                    "after_unknown": {},
+                }
+            }
+        )
+    return document
+
+
+@pytest.mark.parametrize("include_cognito", [False, True])
+def test_accepts_plan_b_refresh_of_both_closure_role_policy_views(include_cognito):
+    document = iam_refresh_plan()
+    if include_cognito:
+        cognito = cognito_refresh_plan()
+        document["resource_drift"].extend(cognito["resource_drift"])
+        document["resource_changes"].append(cognito["resource_changes"][-1])
+    assert guard.review(document)["read_only_drift"] == (3 if include_cognito else 2)
+
+
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        "one-role",
+        "trust",
+        "unknown",
+        "declared-inline",
+        "policy-update",
+        "different-policy",
+        "extra-inline",
+        "wrong-boundary",
+        "role-update",
+        "third-role",
+    ],
+)
+def test_rejects_iam_changes_outside_plan_b_read_only_refresh(scenario):
+    document = iam_refresh_plan()
+    first = document["resource_drift"][0]
+    drift = first["change"]
+    role = change(document, first["address"])
+    standalone = change(document, guard.POLICIES[1])
+    if scenario == "one-role":
+        document["resource_drift"].pop()
+    elif scenario == "trust":
+        drift["after"]["assume_role_policy"] = "changed"
+    elif scenario == "unknown":
+        role["after_unknown"]["inline_policy"] = True
+    elif scenario == "declared-inline":
+        document["configuration"]["root_module"]["resources"][0]["expressions"][
+            "inline_policy"
+        ] = []
+    elif scenario == "policy-update":
+        standalone["actions"] = ["update"]
+    elif scenario == "different-policy":
+        for side in ("before", "after"):
+            standalone[side]["policy"] = json.dumps({"Version": "2012-10-17", "Statement": []})
+    elif scenario == "extra-inline":
+        drift["after"]["inline_policy"].append({"name": "unexpected", "policy": "{}"})
+        for side in ("before", "after"):
+            role[side] = deepcopy(drift["after"])
+    elif scenario == "wrong-boundary":
+        for values in (drift["before"], drift["after"], role["before"], role["after"]):
+            values["permissions_boundary"] = "different"
+    elif scenario == "role-update":
+        role["actions"] = ["update"]
+    else:
+        document["resource_drift"].append(first | {"address": "aws_iam_role.other"})
+    with pytest.raises(ValueError, match="InvitePlanIncompleteOrDrifted"):
+        guard.review(document)
+
+
+@pytest.mark.parametrize(("old", "new"), [("limited", "transition"), ("production", "production")])
+def test_rejects_closure_role_refresh_outside_plan_b(old, new):
+    with pytest.raises(ValueError, match="InvitePlanIncompleteOrDrifted"):
+        guard.review(iam_refresh_plan(old, new))
